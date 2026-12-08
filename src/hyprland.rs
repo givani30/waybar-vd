@@ -147,9 +147,32 @@ impl HyprlandIPC {
     }
     
     pub async fn switch_to_virtual_desktop(&self, vdesk_id: u32) -> Result<()> {
-        let command = format!("dispatch vdesk {}", vdesk_id);
-        self.send_command(&command).await?;
-        Ok(())
+        // The plugin returns false and an error message on failure. Raise it
+        // so Hyprland's eval reply reflects the dispatch result.
+        let lua_command = format!("eval assert(hl.plugin.virtual_desktops.vdesk('{vdesk_id}'))");
+        let lua_reply = self.send_command(&lua_command).await?;
+        match lua_reply.trim() {
+            "ok" => return Ok(()),
+            // These replies mean Hyprland did not evaluate the Lua command.
+            "unknown request" | "eval is only supported with the lua config manager" => {}
+            reply => {
+                return Err(anyhow!(
+                    "Lua virtual desktop switch to {vdesk_id} failed: {reply:?}"
+                ));
+            }
+        }
+
+        let legacy_command = format!("dispatch vdesk {vdesk_id}");
+        let legacy_reply = self.send_command(&legacy_command).await?;
+        if legacy_reply.trim() == "ok" {
+            return Ok(());
+        }
+
+        Err(anyhow!(
+            "Virtual desktop switch to {vdesk_id} failed (Lua: {:?}, legacy: {:?})",
+            lua_reply.trim(),
+            legacy_reply.trim()
+        ))
     }
     
     /// Send a raw command to Hyprland via the command socket
@@ -170,6 +193,58 @@ impl HyprlandIPC {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn switch_handles_hyprland_replies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        const LUA: &str = "eval assert(hl.plugin.virtual_desktops.vdesk('2'))";
+        const LEGACY: &str = "dispatch vdesk 2";
+        const LEGACY_CONFIG: &str = "eval is only supported with the lua config manager";
+        let cases: &[(&[(&str, &str)], Option<&str>)] = &[
+            (&[(LUA, "ok\n")], None),
+            (&[(LUA, "unknown request"), (LEGACY, "ok")], None),
+            (&[(LUA, LEGACY_CONFIG), (LEGACY, "ok")], None),
+            (&[(LUA, "Lua runtime error")], Some("Lua runtime error")),
+            (&[(LUA, "")], Some("failed")),
+            (
+                &[(LUA, LEGACY_CONFIG), (LEGACY, "Invalid dispatcher")],
+                Some("Invalid dispatcher"),
+            ),
+        ];
+
+        let socket_path = env::temp_dir().join(format!("waybar-vd-{:x}.sock", fastrand::u64(..)));
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let ipc = HyprlandIPC {
+            socket_path: socket_path.clone(),
+            event_socket_path: PathBuf::new(),
+            retry_max: 0,
+            retry_base_delay_ms: 0,
+        };
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for &(exchanges, expected_error) in cases {
+                let serve = async {
+                    for &(command, reply) in exchanges {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut request = vec![0; command.len()];
+                        stream.read_exact(&mut request).await.unwrap();
+                        assert_eq!(request, command.as_bytes());
+                        stream.write_all(reply.as_bytes()).await.unwrap();
+                    }
+                };
+                let (result, ()) = tokio::join!(ipc.switch_to_virtual_desktop(2), serve);
+                match expected_error {
+                    Some(message) => assert!(result.unwrap_err().to_string().contains(message)),
+                    None => result.unwrap(),
+                }
+            }
+        })
+        .await;
+        std::fs::remove_file(socket_path).unwrap();
+        result.expect("desktop switch IPC exchanges timed out");
+    }
 
     #[tokio::test]
     async fn test_hyprland_ipc_creation() {

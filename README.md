@@ -45,7 +45,13 @@ This module requires the [Hyprland Virtual Desktop Plugin](https://github.com/le
 
 1. The virtual desktop plugin installed and loaded in your Hyprland configuration
 2. The `hyprctl` command available
-3. Virtual desktop commands working: `hyprctl dispatch vdesk 1`
+3. Virtual desktop switching working with your configuration format:
+   - Lua: `hyprctl eval "assert(hl.plugin.virtual_desktops.vdesk('1'))"`
+   - Hyprlang: `hyprctl dispatch vdesk 1`
+
+Waybar tries Lua first and automatically uses the Hyprlang dispatcher when
+Hyprland reports that Lua evaluation is unavailable. Lua configurations require
+a version of the virtual desktop plugin that exposes its Lua API.
 
 **Installation of the plugin:**
 ```bash
@@ -345,14 +351,14 @@ The module includes smooth 150ms fade-in/fade-out animations for desktop creatio
 ### No Virtual Desktops Showing
 
 1. Verify Hyprland virtual desktop plugin is loaded
-2. Test virtual desktop commands: `hyprctl dispatch vdesk 1`
+2. Check that `hyprctl -j printstate` returns the plugin's desktop state
 3. Check that `HYPRLAND_INSTANCE_SIGNATURE` environment variable is set
 
 ### Click Handling Not Working
 
 1. Ensure the module is receiving click events
 2. Check Waybar configuration for click handling
-3. Verify `hyprctl dispatch vdesk` commands work manually
+3. Try the switching command for your configuration format from [the prerequisites](#hyprland-virtual-desktop-plugin)
 
 ## Development
 
